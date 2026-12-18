@@ -1,232 +1,224 @@
-from flask import Flask, request, jsonify, redirect, url_for, render_template
-from flask_jwt_extended import create_access_token, JWTManager, create_refresh_token, jwt_required
-from flask_sqlalchemy import SQLAlchemy
+"""NetflixDB: a small Flask REST API for user accounts and a film catalogue."""
+import json
+import os
+import secrets
+import smtplib
 from email.message import EmailMessage
-from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-import sqlite3, ssl, smtplib
+from pathlib import Path
+
+from flask import Flask, abort, current_app, jsonify, request
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    get_jwt_identity,
+    jwt_required,
+)
+from flask_sqlalchemy import SQLAlchemy
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import check_password_hash, generate_password_hash
+
+db = SQLAlchemy()
+jwt = JWTManager()
+
+RESET_MAX_AGE = 15 * 60  # seconds
+USER_FIELDS = ("name", "surname", "username", "email", "password", "location")
+FILM_FIELDS = ("name", "year", "cast", "director", "genre", "score", "url")
 
 
-app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:////Users/bugra/Desktop/Coding/NetflixDB/users.db'
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:////Users/bugra/Desktop/Coding/NetflixDB/filmsDB/films.db'
-db = SQLAlchemy(app)
-app.config['JWT_SECRET_KEY'] = 'alttab'
-jwt = JWTManager(app)
-
-
-# Kullanıcı Veritabanı işleme
-class Users(db.Model):
+class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String, nullable=False)
     surname = db.Column(db.String, nullable=False)
     username = db.Column(db.String, nullable=False, unique=True)
     email = db.Column(db.String, nullable=False, unique=True)
-    password = db.Column(db.String, nullable=False)
+    password_hash = db.Column(db.String, nullable=False)
     location = db.Column(db.String, nullable=False)
 
+    def set_password(self, password):
+        self.password_hash = generate_password_hash(password)
 
-# Film Veritabanı işleme
-class Films(db.Model):
-    __tablename__ = "films"
+    def check_password(self, password):
+        return check_password_hash(self.password_hash, password)
+
+    def to_dict(self):
+        return {"id": self.id, "username": self.username, "name": self.name,
+                "surname": self.surname, "location": self.location}
+
+
+class Film(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String)
+    name = db.Column(db.String, nullable=False)
     year = db.Column(db.Integer)
     cast = db.Column(db.String)
     director = db.Column(db.String)
     genre = db.Column(db.String)
-    score = db.Column(db.String)
+    score = db.Column(db.Float)
     url = db.Column(db.String)
 
-#Film Ekleme:
-@app.route('/api/films/<int:id>/thumbnails', methods=['POST'])
-def add_thumbnail(id):
-    film = Films(
-        url =request.form['url'],
-        name=request.form["name"],
-        year=request.form["year"],
-        cast=request.form["cast"],
-        director=request.form["director"],
-        genre=request.form["genre"],
-        score=request.form["score"]
+    def to_dict(self):
+        return {"id": self.id, **{f: getattr(self, f) for f in FILM_FIELDS}}
 
+
+def json_body(*required):
+    """Return the JSON body, or abort with 400 if a required string is missing."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        abort(400, "JSON body expected")
+    missing = [f for f in required
+               if not isinstance(data.get(f), str) or not data[f].strip()]
+    if missing:
+        abort(400, "Missing fields: " + ", ".join(missing))
+    return data
+
+
+def own_account(user_id):
+    """Return the user, or abort unless the token belongs to that user."""
+    if get_jwt_identity() != str(user_id):
+        abort(403, "You can only change your own account")
+    return db.get_or_404(User, user_id)
+
+
+def commit_user():
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        abort(409, "Username or email is already in use")
+
+
+def reset_serializer():
+    return URLSafeTimedSerializer(current_app.config["JWT_SECRET_KEY"], salt="reset")
+
+
+def send_reset_email(recipient, token):
+    config = current_app.config
+    message = EmailMessage()
+    message["From"] = config["SMTP_USER"]
+    message["To"] = recipient
+    message["Subject"] = "Password reset"
+    message.set_content(f"Your reset token, valid for 15 minutes:\n\n{token}\n")
+    with smtplib.SMTP_SSL(config["SMTP_HOST"], 465, timeout=10) as smtp:
+        smtp.login(config["SMTP_USER"], config["SMTP_PASSWORD"])
+        smtp.send_message(message)
+
+
+def create_app(config=None):
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL", "sqlite:///netflixdb.db"),
+        # Without JWT_SECRET_KEY a random key is used, so tokens end on restart.
+        JWT_SECRET_KEY=os.environ.get("JWT_SECRET_KEY") or secrets.token_hex(32),
+        SMTP_HOST=os.environ.get("SMTP_HOST", "smtp.gmail.com"),
+        SMTP_USER=os.environ.get("SMTP_USER"),
+        SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD"),
     )
-    db.session.add(film)
-    db.session.commit()
-    return 'Thumbnail added', 201
+    app.config.update(config or {})
+    db.init_app(app)
+    jwt.init_app(app)
 
+    for code in (400, 403, 404, 409, 503):
+        app.register_error_handler(
+            code, lambda e: (jsonify(msg=e.description), e.code))
 
-# Giriş sayfası
-@app.route('/login', methods=['POST'])
-def login():
-    conn = sqlite3.connect("users.db")
-    c = conn.cursor()
-    c.execute("SELECT * FROM users")
-    rows = c.fetchall()
+    @app.post("/login")
+    def login():
+        data = json_body("username", "password")
+        user = User.query.filter_by(username=data["username"]).first()
+        if user is None or not user.check_password(data["password"]):
+            return jsonify(msg="Wrong username or password"), 401
+        return jsonify(access_token=create_access_token(identity=str(user.id)))
 
-    if not request.is_json:
-        return jsonify({"msg": "Missing JSON in request"}), 400
+    @app.get("/users")
+    @jwt_required()
+    def list_users():
+        return jsonify([u.to_dict() for u in User.query.order_by(User.username)])
 
-    username = request.json.get('username', None)
-    password = request.json.get('password', None)
-
-    if not username:
-        return jsonify({"msg": "Kullanıcı Adı giriniz"}), 400
-    if not password:
-        return jsonify({"msg": "Parola giriniz"}), 400
-
-    # kullanıcı kimlik kontrolü
-
-    for row in rows:
-        if row[1] == username and row[5] == password:
-
-            access_token = create_access_token(identity=username)
-            return jsonify({"msg": "Giriş Başarılı!"}), 200
-            break
-        refresh_token = create_refresh_token({"username": username})
-        return {
-            "access_token": access_token.decode(),
-            "refresh_token": refresh_token.decode(),
-        }
-
-    conn.close()
-
-    # erişim tokeni oluşturma
-
-    # return jsonify(access_token=access_token), 200
-    return jsonify({"msg": "Kullanıcı adı veya parola hatalı!"}), 400
-
-
-# Kullanıcı listesi
-@app.route("/users")
-def user_list():
-    users = db.session.execute(
-        db.select(Users).order_by(Users.username)).scalars()
-    # return render_template("user/list.html", users=users)
-    return jsonify(users=users)
-
-
-@app.route("/users/create", methods=["GET", "POST"])
-def user_create():
-    if request.method == "POST":
-        user = Users(
-            name=request.form["name"],
-            surname=request.form["surname"],
-            username=request.form["username"],
-            email=request.form["email"],
-            password=request.form["password"],
-            location=request.form["location"]
-
-        )
+    @app.post("/users")
+    def create_user():
+        data = json_body(*USER_FIELDS)
+        user = User(**{f: data[f] for f in USER_FIELDS if f != "password"})
+        user.set_password(data["password"])
         db.session.add(user)
+        commit_user()
+        return jsonify(user.to_dict()), 201
+
+    @app.get("/users/<int:user_id>")
+    @jwt_required()
+    def get_user(user_id):
+        return jsonify(db.get_or_404(User, user_id).to_dict())
+
+    @app.patch("/users/<int:user_id>")
+    @jwt_required()
+    def update_user(user_id):
+        user = own_account(user_id)
+        data = json_body()
+        changes = [f for f in USER_FIELDS if f in data]
+        json_body(*changes)
+        for field in changes:
+            if field == "password":
+                user.set_password(data[field])
+            else:
+                setattr(user, field, data[field])
+        commit_user()
+        return jsonify(user.to_dict())
+
+    @app.delete("/users/<int:user_id>")
+    @jwt_required()
+    def delete_user(user_id):
+        db.session.delete(own_account(user_id))
         db.session.commit()
-        # return redirect(url_for("user_detail", id=user.id))
+        return "", 204
 
-    # return render_template("user/create.html")
-    return redirect(url_for("user_detail", id=user.id))
+    @app.post("/password/forgot")
+    def forgot_password():
+        data = json_body("email")
+        if not app.config["SMTP_USER"] or not app.config["SMTP_PASSWORD"]:
+            abort(503, "Email is not configured")
+        user = User.query.filter_by(email=data["email"]).first()
+        if user:
+            # Part of the current hash makes the token single use.
+            token = reset_serializer().dumps([user.id, user.password_hash[-12:]])
+            send_reset_email(user.email, token)
+        return jsonify(msg="If the address is registered, an email has been sent")
 
-
-# Kullanıcı bilgileri
-@app.route("/user/<int:id>")
-@jwt_required()
-def user_detail(id):
-    user = db.get_or_404(Users, id)
-    # return render_template("user/detail.html", user=user)
-    return jsonify(user=user)
-
-
-# Kullanıcı silme
-@app.route("/user/<int:id>/delete", methods=["GET", "POST"])
-@jwt_required()
-def user_delete(id):
-    user = db.get_or_404(Users, id)
-
-    if request.method == "POST":
-        db.session.delete(user)
-        db.session.commit()
-        return redirect(url_for("user_list"))
-
-    return render_template("user/delete.html", user=user)
-
-
-# Kullanıcı güncelleme
-@app.route("/update/<int:id>", methods=["GET", "POST"])
-@jwt_required()
-def update_user(id):
-    user_to_update = Users.query.get_or_404(id)
-    if request.method == "POST":
-        user_to_update.name = request.form["name"]
-        user_to_update.surname = request.form["surname"]
-        user_to_update.email = request.form["email"]
-        user_to_update.location = request.form["location"]
-        user_to_update.password = request.form["password"]
+    @app.post("/password/reset")
+    def reset_password():
+        data = json_body("token", "password")
         try:
+            user_id, tail = reset_serializer().loads(data["token"], max_age=RESET_MAX_AGE)
+        except BadSignature:
+            abort(400, "Invalid or expired token")
+        user = db.session.get(User, user_id)
+        if user is None or user.password_hash[-12:] != tail:
+            abort(400, "Invalid or expired token")
+        user.set_password(data["password"])
+        db.session.commit()
+        return jsonify(msg="Password changed")
+
+    @app.get("/films")
+    def list_films():
+        return jsonify([f.to_dict() for f in Film.query.order_by(Film.name)])
+
+    @app.post("/films")
+    @jwt_required()
+    def add_film():
+        data = json_body("name")
+        film = Film(**{f: data.get(f) for f in FILM_FIELDS})
+        db.session.add(film)
+        db.session.commit()
+        return jsonify(film.to_dict()), 201
+
+    with app.app_context():
+        db.create_all()
+        if Film.query.first() is None:
+            films = json.loads(
+                Path(__file__).with_name("films.json").read_text(encoding="utf-8"))
+            db.session.add_all(Film(**film) for film in films)
             db.session.commit()
-            return jsonify("Kullanıcı bilgileri başarıyla güncellendi")
-        except:
-            return "Kullanıcı bilgileri güncellenirken sorun oluştu..."
 
-    return
+    return app
 
 
-# Forgot Password
-@app.route("/forgotpass", methods=["POST"])
-def send_email_pass():
-    given_email = request.json["email"]
-    conn = sqlite3.connect("users.db")
-    c = conn.cursor()
-    c.execute("SELECT * FROM users")
-    rows = c.fetchall()
-
-    for row in rows:
-
-        if row[4] == given_email:
-            email_sender = "sender@example.com"
-            email_sender_password = "REMOVED"
-            email_receiver = given_email
-            subject = "Şifre Sıfırlama"
-            body = """
-            Helal lan Buğra
-            """
-
-            em = EmailMessage()
-            em["From"] = email_sender
-            em["To"] = email_receiver
-            em["subject"] = subject
-            em.set_content(body)
-
-            context = ssl.create_default_context
-
-            """
-            server = smtplib.SMTP("smtp.gmail.com",465)
-            server.login(email_sender, email_sender_password)
-            server.sendmail(email_sender, email_receiver, context)
-            server.quit()
-            """
-
-            with smtplib.SMTP_SSL("smtp.gmail.com", 587, context=context) as smtp:
-                smtp.login(email_sender, email_sender_password)
-                smtp.sendmail(email_sender, email_receiver, em.as_string)
-                return jsonify({"msg": "Lütfen eposta kutunuzu kontrol edin"}), 200
-            
-        continue
-
-    conn.close()
-
-"""
-@app.route("/deneme", methods=["GET", "POST"])
-def deneme():
-    conn = sqlite3.connect("users.db")
-    c = conn.cursor()
-    c.execute("SELECT * FROM users")
-    rows = c.fetchall()
-    jsonify(print(rows))
-
-    for row in rows:
-        jsonify(print(row[4]))
-        continue
-"""
-
-if __name__ == '__main__':
-    app.run(debug=True)
+if __name__ == "__main__":
+    create_app().run()

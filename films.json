@@ -1,0 +1,74 @@
+[
+  {
+    "name": "Titanic",
+    "year": 1997,
+    "cast": "James Cameron",
+    "director": "James Cameron",
+    "genre": "Dram, Romantik",
+    "score": 7.9,
+    "url": null
+  },
+  {
+    "name": "Avatar: The Way of Water",
+    "year": 2022,
+    "cast": "James Cameron",
+    "director": "James Cameron",
+    "genre": "Aksiyon, Macera, Fantastik",
+    "score": 7.8,
+    "url": null
+  },
+  {
+    "name": "Transformers",
+    "year": 2007,
+    "cast": "Shia LaBeouf, Megan Fox, Josh Duhamel",
+    "director": "Michael Bay",
+    "genre": "Aksiyon, Macera, Bilim Kurgu",
+    "score": 7.0,
+    "url": null
+  },
+  {
+    "name": "Vanilla Sky",
+    "year": 2001,
+    "cast": "Tom Cruise, Penélope Cruz, Cameron Diaz",
+    "director": "Cameron Crowe",
+    "genre": "Fantastik, Gizem, Romantik",
+    "score": 6.9,
+    "url": null
+  },
+  {
+    "name": "Ocean's 11",
+    "year": 2001,
+    "cast": "George Clooney, Brad Pitt, Julia Roberts",
+    "director": "Steven Soderbergh",
+    "genre": "Suç, Gerilim",
+    "score": 7.7,
+    "url": null
+  },
+  {
+    "name": "Yeşil Yol",
+    "year": 1999,
+    "cast": "Tom Hanks, Michael Clarke Duncan, David Morse",
+    "director": "Frank Darabont",
+    "genre": "Suç, Dram, Fantastik",
+    "score": 8.6,
+    "url": null
+  },
+  {
+    "name": "Rick ve Morty",
+    "year": 2013,
+    "cast": "Justin Roiland, Chris Parnell, Spencer Grammer",
+    "director": "Dan Hormon, Justin Roiland",
+    "genre": "Animasyon, Macera, Komedi",
+    "score": 9.1,
+    "url": null
+  },
+  {
+    "name": "Robinson ailesi",
+    "year": 2007,
+    "cast": "Daniel Hansen, Wesley Singerman, Angela Bassett",
+    "director": "Stephen J. Anderson",
+    "genre": "Animasyon, Macera, Komedi",
+    "score": 6.8,
+    "url": null
+  }
+]
